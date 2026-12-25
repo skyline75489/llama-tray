@@ -54,6 +54,9 @@ type gpuInfo struct {
 
 type ggufMeta struct {
 	Architecture          string
+	Name                  string
+	BaseName              string
+	BaseModelName         string
 	ContextLength         int
 	BlockCount            int
 	EmbeddingLength       int
@@ -74,8 +77,18 @@ type ggufMeta struct {
 	SSMGroupCount         int
 	SSMConvKernel         int
 	FullAttentionInterval int
+	DFlashBlockSize       int
+	DFlashSelectorRank    int
+	DFlashSelectorTopK    int
 	HasChatTemplate       bool
 	SupportsReasoning     bool
+}
+
+type matchedDraft struct {
+	Path      string
+	Size      int64
+	SpecType  string
+	DraftNMax int
 }
 
 var deviceLineRe = regexp.MustCompile(`(?i)^\s*(CUDA|ROCm|HIP|Vulkan|Metal|SYCL|OpenCL)\d*\s*:\s*(.+?)\s*\((\d+)\s*MiB,\s*(\d+)\s*MiB\s+free\)`)
@@ -195,12 +208,16 @@ func readGGUFMeta(path string) (ggufMeta, error) {
 		meta.SSMGroupCount = rawInts[p+"ssm.group_count"]
 		meta.SSMConvKernel = rawInts[p+"ssm.conv_kernel"]
 		meta.FullAttentionInterval = rawInts[p+"full_attention_interval"]
+		meta.DFlashBlockSize = rawInts[p+"block_size"]
+		meta.DFlashSelectorRank = rawInts[p+"selector_rank"]
+		meta.DFlashSelectorTopK = rawInts[p+"selector_top_k"]
 	}
 	return meta, nil
 }
 
 func wantGGUFKey(key string) bool {
-	if key == "general.architecture" || key == "tokenizer.chat_template" {
+	switch key {
+	case "general.architecture", "general.name", "general.basename", "general.base_model.0.name", "tokenizer.chat_template":
 		return true
 	}
 	for _, suffix := range []string{
@@ -223,6 +240,9 @@ func wantGGUFKey(key string) bool {
 		".ssm.group_count",
 		".ssm.conv_kernel",
 		".full_attention_interval",
+		".block_size",
+		".selector_rank",
+		".selector_top_k",
 	} {
 		if strings.HasSuffix(key, suffix) {
 			return true
@@ -320,9 +340,16 @@ func readOrSkipGGUFValue(
 		if err != nil {
 			return err
 		}
-		if key == "general.architecture" {
+		switch key {
+		case "general.architecture":
 			meta.Architecture = strings.TrimSpace(s)
-		} else if key == "tokenizer.chat_template" {
+		case "general.name":
+			meta.Name = strings.TrimSpace(s)
+		case "general.basename":
+			meta.BaseName = strings.TrimSpace(s)
+		case "general.base_model.0.name":
+			meta.BaseModelName = strings.TrimSpace(s)
+		case "tokenizer.chat_template":
 			meta.HasChatTemplate = strings.TrimSpace(s) != ""
 			low := strings.ToLower(s)
 			if strings.Contains(low, "enable_thinking") || strings.Contains(low, "<think>") || strings.Contains(low, "reasoning_content") {
@@ -700,6 +727,126 @@ func modelAlias(model Model) string {
 	return strings.TrimSpace(name)
 }
 
+const draftOverheadBytes = 300 * 1024 * 1024 // working buffer for DFlash/DFlash2 drafter
+
+func normalizeModelKey(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	s = strings.TrimSuffix(s, ".gguf")
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func draftStemBeforeTag(filename string) string {
+	low := strings.ToLower(strings.TrimSuffix(filepath.Base(filename), filepath.Ext(filename)))
+	for _, marker := range []string{"-dflash2", "_dflash2", "-dflash", "_dflash"} {
+		if idx := strings.Index(low, marker); idx > 0 {
+			return normalizeModelKey(low[:idx])
+		}
+	}
+	return ""
+}
+
+func draftMatchesTarget(targetPath string, targetMeta ggufMeta, draftPath string, draftMeta ggufMeta) bool {
+	if !strings.EqualFold(draftMeta.Architecture, "dflash") {
+		return false
+	}
+	if targetMeta.EmbeddingLength > 0 && draftMeta.EmbeddingLength > 0 && targetMeta.EmbeddingLength != draftMeta.EmbeddingLength {
+		return false
+	}
+	targetKeys := []string{
+		normalizeModelKey(targetMeta.BaseName),
+		normalizeModelKey(targetMeta.Name),
+		normalizeModelKey(filepath.Base(targetPath)),
+	}
+	draftBases := []string{
+		normalizeModelKey(draftMeta.BaseModelName),
+		draftStemBeforeTag(draftMeta.BaseName),
+		draftStemBeforeTag(draftMeta.Name),
+		draftStemBeforeTag(draftPath),
+	}
+	for _, db := range draftBases {
+		if len(db) < 3 {
+			continue
+		}
+		for _, tk := range targetKeys {
+			if tk == "" {
+				continue
+			}
+			if tk == db || strings.HasPrefix(tk, db) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func findMatchingDraft(targetPath string, targetMeta ggufMeta) (matchedDraft, bool) {
+	if targetPath == "" {
+		return matchedDraft{}, false
+	}
+	modelDir := filepath.Dir(targetPath)
+	dirs := []string{
+		filepath.Join(modelDir, "drafts"),
+		filepath.Join(filepath.Dir(modelDir), "drafts"),
+	}
+	var best matchedDraft
+	found := false
+	seen := map[string]bool{}
+	for _, dir := range dirs {
+		cleanDir := filepath.Clean(dir)
+		if seen[cleanDir] {
+			continue
+		}
+		seen[cleanDir] = true
+		entries, err := os.ReadDir(cleanDir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if e.IsDir() || !strings.EqualFold(filepath.Ext(e.Name()), ".gguf") {
+				continue
+			}
+			p := filepath.Join(cleanDir, e.Name())
+			dMeta, err := readGGUFMeta(p)
+			if err != nil || !draftMatchesTarget(targetPath, targetMeta, p, dMeta) {
+				continue
+			}
+			fi, err := e.Info()
+			if err != nil {
+				continue
+			}
+			specType := "draft-dflash"
+			if dMeta.DFlashSelectorRank > 0 || dMeta.DFlashSelectorTopK > 0 {
+				specType = "draft-dflash2"
+			}
+			nMax := 0
+			if dMeta.DFlashBlockSize > 1 {
+				nMax = dMeta.DFlashBlockSize - 1
+			}
+			cand := matchedDraft{
+				Path:      p,
+				Size:      fi.Size(),
+				SpecType:  specType,
+				DraftNMax: nMax,
+			}
+			// Prefer DFlash2 over DFlash, and among ties prefer larger (higher-precision) drafter.
+			if !found ||
+				(cand.SpecType == "draft-dflash2" && best.SpecType != "draft-dflash2") ||
+				(cand.SpecType == best.SpecType && cand.Size > best.Size) {
+				best = cand
+				found = true
+			}
+		}
+	}
+	return best, found
+}
+
 func launchArgsWithGPU(executable, webuiDir string, model Model, settings Settings, gpu gpuInfo) []string {
 	meta, metaErr := readGGUFMeta(model.Path)
 	hasMeta := metaErr == nil && meta.canEstimateKV()
@@ -709,6 +856,12 @@ func launchArgsWithGPU(executable, webuiDir string, model Model, settings Settin
 		if fi, err := os.Stat(model.Path); err == nil {
 			modelSize = fi.Size()
 		}
+	}
+
+	var draft matchedDraft
+	hasDraft := false
+	if hasMeta {
+		draft, hasDraft = findMatchingDraft(model.Path, meta)
 	}
 
 	ctx := settings.Context
@@ -745,6 +898,14 @@ func launchArgsWithGPU(executable, webuiDir string, model Model, settings Settin
 
 		usableMiB := vramUsableMiB(float64(gpu.FreeMiB), float64(gpu.TotalMiB)) - pipelineOverhead
 		kvBudgetBytes := int64(usableMiB*1024*1024) - modelSize
+		if hasDraft {
+			draftReserve := draft.Size + draftOverheadBytes
+			if kvBudgetBytes-draftReserve > 0 {
+				kvBudgetBytes -= draftReserve
+			} else {
+				hasDraft = false
+			}
+		}
 
 		if hasMeta && modelSize > 0 && kvBudgetBytes > 0 {
 			// Unsloth KV stepping: if cache is auto, compare f16 vs q8_0 reach against autoTarget.
@@ -778,6 +939,9 @@ func launchArgsWithGPU(executable, webuiDir string, model Model, settings Settin
 					fullOffload = true
 				}
 			}
+		}
+		if hasDraft && !fullOffload {
+			hasDraft = false
 		}
 	}
 
@@ -825,7 +989,18 @@ func launchArgsWithGPU(executable, webuiDir string, model Model, settings Settin
 		}
 	}
 	if hasMeta {
-		args = append(args, "--spec-default", "--metrics")
+		if hasDraft {
+			args = append(args, "--spec-draft-model", draft.Path, "--spec-type", draft.SpecType)
+			if draft.DraftNMax > 0 {
+				args = append(args, "--spec-draft-n-max", strconv.Itoa(draft.DraftNMax))
+			}
+			if useGPU {
+				args = append(args, "--spec-draft-ngl", strconv.Itoa(settings.GPU))
+			}
+		} else {
+			args = append(args, "--spec-default")
+		}
+		args = append(args, "--metrics")
 		if meta.HasChatTemplate {
 			args = append(args, "--jinja")
 		}

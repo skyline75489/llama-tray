@@ -36,10 +36,9 @@ type Model struct {
 }
 
 var Catalog = []Model{
-	{ID: "Qwen/Qwen3-0.6B-GGUF:Q8_0", Name: "Qwen3 0.6B", Description: "Small and fast · Q8_0 · about 0.8 GB", URL: "https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q8_0.gguf?download=true"},
 	{ID: "ggml-org/gemma-3-1b-it-GGUF:Q4_K_M", Name: "Gemma 3 1B", Description: "Lightweight everyday assistant · Q4_K_M · about 0.8 GB", URL: "https://huggingface.co/ggml-org/gemma-3-1b-it-GGUF/resolve/main/gemma-3-1b-it-Q4_K_M.gguf?download=true"},
-	{ID: "bartowski/Llama-3.2-3B-Instruct-GGUF:Q4_K_M", Name: "Llama 3.2 3B", Description: "Balanced general assistant · Q4_K_M · about 2 GB", URL: "https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF/resolve/main/Llama-3.2-3B-Instruct-Q4_K_M.gguf?download=true"},
-	{ID: "Qwen/Qwen3-4B-GGUF:Q4_K_M", Name: "Qwen3 4B", Description: "Reasoning and coding · Q4_K_M · about 2.5 GB", URL: "https://huggingface.co/Qwen/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf?download=true"},
+	{ID: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", Name: "Qwen3.5 4B", Description: "Hybrid linear attention · long context · Q4_K_M · about 2.7 GB", URL: "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf?download=true"},
+	{ID: "IFM/K2-Horizon-3.7B-GGUF:Q4_K_M", Name: "K2 Horizon 3.7B", Description: "Compact reasoning & coding · Q4_K_M · about 3.2 GB", URL: "https://huggingface.co/IFM/K2-Horizon-3.7B-GGUF/resolve/main/K2-Horizon-4B-Q4_K_M.gguf?download=true"},
 	{ID: "OpenBMB/MiniCPM5-15B-A2.5B-GGUF:Q4_K_M", Name: "MiniCPM5 15B A2.5B", Description: "Sparse MoE agent & reasoning · Q4_K_M · about 8.5 GB", URL: "https://huggingface.co/OpenBMB/MiniCPM5-15B-A2.5B-GGUF/resolve/main/MiniCPM5-15B-A2.5B-Q4_K_M.gguf?download=true"},
 }
 

@@ -294,15 +294,113 @@ func TestInstalledModelsPlanner(t *testing.T) {
 			t.Fatalf("%s: readGGUFMeta failed: %v", e.Name(), err)
 		}
 		args := launchArgsWithGPU("llama-server.exe", "", Model{ID: "local:" + e.Name(), Name: e.Name(), Path: p, Size: fi.Size()}, Defaults(), gpu)
-		t.Logf("%s: arch=%s layers=%d kv=%d ctx_train=%d swa=%d -> ctx=%s cache=%s fa=%s fit=%s threads=%s parallel=%s reasoning=%s",
+		t.Logf("%s: arch=%s layers=%d kv=%d ctx_train=%d swa=%d -> ctx=%s cache=%s fa=%s fit=%s threads=%s parallel=%s reasoning=%s spec=%s draft=%s nmax=%s",
 			e.Name(), meta.Architecture, meta.BlockCount, meta.HeadCountKV, meta.ContextLength, meta.SlidingWindow,
 			option(args, "--ctx-size"), option(args, "--cache-type-k"), option(args, "--flash-attn"),
-			option(args, "--fit"), option(args, "--threads"), option(args, "--parallel"), option(args, "--reasoning"))
-		if option(args, "--fit") != "off" {
-			t.Errorf("%s: expected full GPU offload (--fit off), args=%v", e.Name(), args)
+			option(args, "--fit"), option(args, "--threads"), option(args, "--parallel"), option(args, "--reasoning"),
+			option(args, "--spec-type"), filepath.Base(option(args, "--spec-draft-model")), option(args, "--spec-draft-n-max"))
+		if fi.Size() < 4*1024*1024*1024 {
+			if option(args, "--fit") != "off" {
+				t.Errorf("%s: expected full GPU offload (--fit off), args=%v", e.Name(), args)
+			}
+			cache := option(args, "--cache-type-k")
+			ctx := option(args, "--ctx-size")
+			if cache != "q8_0" && !(cache == "" && ctx == "131072") {
+				t.Errorf("%s: expected q8_0 KV step or full 131072 f16 ctx on 6GB GPU, got cache=%q ctx=%q", e.Name(), cache, ctx)
+			}
+		} else {
+			if option(args, "--fit") != "" {
+				t.Errorf("%s: expected auto-fit for >4GB model on 6GB GPU, got --fit %q", e.Name(), option(args, "--fit"))
+			}
+			if option(args, "--ctx-size") != "8192" {
+				t.Errorf("%s: expected 8192 fallback ctx for hybrid offload, got %q", e.Name(), option(args, "--ctx-size"))
+			}
 		}
-		if option(args, "--cache-type-k") != "q8_0" {
-			t.Errorf("%s: expected q8_0 KV step on 6GB GPU, got %q", e.Name(), option(args, "--cache-type-k"))
-		}
+	}
+}
+
+func TestAutoWireDFlashDraft(t *testing.T) {
+	root := t.TempDir()
+	modelsDir := filepath.Join(root, "models")
+	draftsDir := filepath.Join(root, "drafts")
+	if err := os.MkdirAll(modelsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(draftsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	targetPath := filepath.Join(modelsDir, "Alpha-2B-Q8_0.gguf")
+	writeGGUFHeader(t, targetPath, "alpha", map[string]any{
+		"general.name":                   "Alpha 2B",
+		"general.basename":               "Alpha-2B",
+		"alpha.context_length":           uint32(131072),
+		"alpha.block_count":              uint32(24),
+		"alpha.embedding_length":         uint32(2048),
+		"alpha.attention.head_count":     uint32(16),
+		"alpha.attention.head_count_kv":  uint32(4),
+		"alpha.attention.key_length":     uint32(128),
+		"alpha.attention.value_length":   uint32(128),
+		"alpha.attention.sliding_window": uint32(512),
+		"tokenizer.chat_template":        "<think>",
+	})
+
+	otherPath := filepath.Join(modelsDir, "Beta-3B-Q4_K_M.gguf")
+	writeGGUFHeader(t, otherPath, "beta", map[string]any{
+		"general.name":                 "Beta 3B",
+		"general.basename":             "Beta-3B",
+		"beta.context_length":          uint32(131072),
+		"beta.block_count":             uint32(24),
+		"beta.embedding_length":        uint32(2048),
+		"beta.attention.head_count":    uint32(16),
+		"beta.attention.head_count_kv": uint32(4),
+		"beta.attention.key_length":    uint32(128),
+		"beta.attention.value_length":  uint32(128),
+	})
+
+	draftPath := filepath.Join(draftsDir, "Alpha-2B-DFlash2-Q8_0.gguf")
+	writeGGUFHeader(t, draftPath, "dflash", map[string]any{
+		"general.base_model.0.name": "Alpha-2B",
+		"dflash.embedding_length":   uint32(2048),
+		"dflash.block_size":         uint32(16),
+		"dflash.selector_rank":      uint32(64),
+	})
+
+	gpu := gpuInfo{Available: true, Name: "Test GPU", TotalMiB: 6144, FreeMiB: 5800}
+	args := launchArgsWithGPU("llama-server.exe", "", Model{
+		ID:   "local:Alpha-2B-Q8_0.gguf",
+		Name: "Alpha-2B-Q8_0.gguf",
+		Path: targetPath,
+		Size: 1800 * 1024 * 1024,
+	}, Defaults(), gpu)
+
+	if option(args, "--spec-draft-model") != draftPath {
+		t.Fatalf("expected auto-wired draft %q, got %q (args=%v)", draftPath, option(args, "--spec-draft-model"), args)
+	}
+	if option(args, "--spec-type") != "draft-dflash2" {
+		t.Fatalf("expected draft-dflash2, got %q", option(args, "--spec-type"))
+	}
+	if option(args, "--spec-draft-n-max") != "15" {
+		t.Fatalf("expected --spec-draft-n-max 15, got %q", option(args, "--spec-draft-n-max"))
+	}
+	if option(args, "--spec-draft-ngl") != "-1" {
+		t.Fatalf("expected --spec-draft-ngl -1, got %q", option(args, "--spec-draft-ngl"))
+	}
+	if hasFlag(args, "--spec-default") {
+		t.Fatalf("expected --spec-default to be omitted when DFlash2 draft is wired: %v", args)
+	}
+
+	// Non-matching target must not receive Alpha's drafter.
+	otherArgs := launchArgsWithGPU("llama-server.exe", "", Model{
+		ID:   "local:Beta-3B-Q4_K_M.gguf",
+		Name: "Beta-3B-Q4_K_M.gguf",
+		Path: otherPath,
+		Size: 2000 * 1024 * 1024,
+	}, Defaults(), gpu)
+	if option(otherArgs, "--spec-draft-model") != "" {
+		t.Fatalf("unexpected draft wired to non-matching model: %v", otherArgs)
+	}
+	if !hasFlag(otherArgs, "--spec-default") {
+		t.Fatalf("expected --spec-default for non-matching model: %v", otherArgs)
 	}
 }

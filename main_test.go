@@ -25,7 +25,7 @@ func TestViews(t *testing.T) {
 	defer tt.Close()
 
 	texts := tt.Texts()
-	if !tt.HasText("Llama Tray") || !tt.HasText("Zeta-7B-Q4_K_M") || !tt.HasText("Browse more") || !tt.HasText("Qwen3 0.6B") {
+	if !tt.HasText("Llama Tray") || !tt.HasText("Zeta-7B-Q4_K_M") || !tt.HasText("Browse more") || !tt.HasText("Qwen3.5 4B") {
 		t.Fatalf("texts: %q", texts)
 	}
 	idxInstalled, idxBrowse, idxCatalog := -1, -1, -1
@@ -36,7 +36,7 @@ func TestViews(t *testing.T) {
 		if txt == "Browse more" && idxBrowse == -1 {
 			idxBrowse = i
 		}
-		if txt == "Qwen3 0.6B" && idxCatalog == -1 {
+		if txt == "Qwen3.5 4B" && idxCatalog == -1 {
 			idxCatalog = i
 		}
 	}
