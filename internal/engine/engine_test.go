@@ -52,6 +52,50 @@ func TestSettingsAndImport(t *testing.T) {
 		t.Fatal("imported file was deleted", err)
 	}
 }
+func TestRuntimeSelection(t *testing.T) {
+	dir := t.TempDir()
+	m := New(dir)
+	exe := filepath.Join(dir, "llama-server.exe")
+	if err := os.WriteFile(exe, []byte("fake"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s := m.Snapshot().Settings
+	s.Runtime = "custom"
+	s.Executable = exe
+	if err := m.Save(s); err != nil {
+		t.Fatal(err)
+	}
+	if got := New(dir).RuntimePath(); got != exe {
+		t.Fatalf("custom runtime = %q, want %q", got, exe)
+	}
+	// Unknown runtime normalizes to auto.
+	s.Runtime = "bogus"
+	if err := m.Save(s); err != nil {
+		t.Fatal(err)
+	}
+	if got := New(dir).Snapshot().Settings.Runtime; got != "auto" {
+		t.Fatalf("runtime = %q, want auto", got)
+	}
+	// Custom with a missing explicit path resolves to nothing (no silent fallback).
+	s.Runtime = "custom"
+	s.Executable = filepath.Join(dir, "missing")
+	if err := m.Save(s); err != nil {
+		t.Fatal(err)
+	}
+	if got := New(dir).RuntimePath(); got != "" {
+		t.Fatalf("custom runtime = %q, want empty", got)
+	}
+	// Auto with an explicit path still uses it.
+	s.Runtime = "auto"
+	s.Executable = exe
+	if err := m.Save(s); err != nil {
+		t.Fatal(err)
+	}
+	if got := New(dir).RuntimePath(); got != exe {
+		t.Fatalf("auto+executable runtime = %q, want %q", got, exe)
+	}
+}
+
 func TestAddURL(t *testing.T) {
 	m := New(t.TempDir())
 	if err := m.AddURL("Qwen/Qwen3-0.6B-GGUF:Qwen3-0.6B-Q8_0.gguf"); err != nil {

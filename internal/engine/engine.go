@@ -44,6 +44,7 @@ var Catalog = []Model{
 
 type Settings struct {
 	Executable     string `json:"executable"`
+	Runtime        string `json:"runtime"`
 	ModelsDir      string `json:"modelsDir"`
 	DownloadSource string `json:"downloadSource"`
 	Host           string `json:"host"`
@@ -60,6 +61,18 @@ type Settings struct {
 
 func Defaults() Settings {
 	return Settings{DownloadSource: "huggingface", Host: "127.0.0.1", Port: 8080, Context: 0, Threads: 0, GPU: -1}
+}
+
+// NormalizeRuntime maps the llama.cpp build selection to a known value.
+// "auto" uses the llama-tray-managed runtime; "custom" uses an explicit
+// llama-server.exe path (any compatible llama.cpp build).
+func NormalizeRuntime(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "custom":
+		return "custom"
+	default:
+		return "auto"
+	}
 }
 
 func normalizeDownloadSource(src string) string {
@@ -168,6 +181,7 @@ func New(dir string) *Manager {
 		m.settings.ModelsDir = filepath.Join(dir, "models")
 	}
 	m.settings.DownloadSource = normalizeDownloadSource(m.settings.DownloadSource)
+	m.settings.Runtime = NormalizeRuntime(m.settings.Runtime)
 	if m.settings.Host == "" {
 		m.settings.Host = "127.0.0.1"
 	}
@@ -220,6 +234,7 @@ func (m *Manager) Save(s Settings) error {
 		return errors.New("download source must be huggingface or modelscope")
 	}
 	s.DownloadSource = normalizeDownloadSource(src)
+	s.Runtime = NormalizeRuntime(s.Runtime)
 	s.Host = normalizeHost(s.Host)
 	if !strings.EqualFold(s.Host, "localhost") && net.ParseIP(s.Host) == nil {
 		return errors.New("listen address must be a valid IP (e.g. 127.0.0.1 or 0.0.0.0) or localhost")
@@ -371,18 +386,11 @@ func sortModels(models []Model, active, downloading string) {
 	})
 }
 func (m *Manager) findRuntime() string {
-	if m.settings.Executable != "" {
-		if fi, err := os.Stat(m.settings.Executable); err == nil && !fi.IsDir() {
-			if strings.EqualFold(filepath.Base(m.settings.Executable), "llama-server.exe") || strings.EqualFold(filepath.Base(m.settings.Executable), "llama-server") {
-				return m.settings.Executable
-			}
-		}
-		for _, n := range []string{"llama-server.exe", "llama-server", "build/bin/llama-server.exe", "build/bin/llama-server"} {
-			p := filepath.Join(m.settings.Executable, n)
-			if _, err := os.Stat(p); err == nil {
-				return p
-			}
-		}
+	if NormalizeRuntime(m.settings.Runtime) == "custom" {
+		return resolveExecutable(m.settings.Executable)
+	}
+	if p := resolveExecutable(m.settings.Executable); p != "" {
+		return p
 	}
 	for _, n := range []string{"llama-server.exe", "llama-server"} {
 		if p := filepath.Join(m.dir, "runtime", n); fileExists(p) {
@@ -397,6 +405,26 @@ func (m *Manager) findRuntime() string {
 			if out, err := exec.Command(p, "--help").Output(); err == nil && bytes.Contains(out, []byte("serve")) {
 				return p
 			}
+		}
+	}
+	return ""
+}
+
+// resolveExecutable returns the llama-server binary at path, whether path is the
+// binary itself or a directory containing it.
+func resolveExecutable(path string) string {
+	if path == "" {
+		return ""
+	}
+	if fi, err := os.Stat(path); err == nil && !fi.IsDir() {
+		if strings.EqualFold(filepath.Base(path), "llama-server.exe") || strings.EqualFold(filepath.Base(path), "llama-server") {
+			return path
+		}
+	}
+	for _, n := range []string{"llama-server.exe", "llama-server", "build/bin/llama-server.exe", "build/bin/llama-server"} {
+		p := filepath.Join(path, n)
+		if _, err := os.Stat(p); err == nil {
+			return p
 		}
 	}
 	return ""
@@ -535,6 +563,9 @@ func (m *Manager) EnsureRuntime() {
 	}()
 }
 func (m *Manager) installRuntime() error {
+	if NormalizeRuntime(m.settings.Runtime) == "custom" {
+		return errors.New("custom llama.cpp build selected; set the llama-server.exe path in Settings")
+	}
 	arch := runtime.GOARCH
 	if arch != "amd64" && arch != "arm64" {
 		return fmt.Errorf("unsupported architecture: %s", arch)

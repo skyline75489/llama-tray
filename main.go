@@ -35,17 +35,19 @@ type app struct {
 	notice                                                             *ui.Signal[string]
 	settings                                                           engine.Settings
 	downloadSource                                                     *ui.Signal[string]
+	runtime                                                            *ui.Signal[string]
 	host, port, ctx, threads, gpu, parallel, cacheType, flashAttention *ui.Signal[string]
 	executable, modelsDir                                              *ui.Signal[string]
 	startup                                                            *ui.Signal[bool]
 }
 
 var (
-	sourceOptions = []string{"huggingface", "modelscope"}
-	cacheOptions  = []string{"auto", "f16", "q8_0", "q4_0", "bf16", "f32", "q5_1", "q5_0", "q4_1", "iq4_nl"}
-	flashOptions  = []string{"auto", "on", "off"}
-	paramRe       = regexp.MustCompile(`(?i)\b(\d+(?:\.\d+)?[BM])\b`)
-	quantRe       = regexp.MustCompile(`(?i)\b((?:IQ|Q)\d(?:_[A-Z0-9]+)+|Q\d_0|Q\d_1|BF16|F16|F32|MXFP4)\b`)
+	sourceOptions  = []string{"huggingface", "modelscope"}
+	runtimeOptions = []string{"auto", "custom"}
+	cacheOptions   = []string{"auto", "f16", "q8_0", "q4_0", "bf16", "f32", "q5_1", "q5_0", "q4_1", "iq4_nl"}
+	flashOptions   = []string{"auto", "on", "off"}
+	paramRe        = regexp.MustCompile(`(?i)\b(\d+(?:\.\d+)?[BM])\b`)
+	quantRe        = regexp.MustCompile(`(?i)\b((?:IQ|Q)\d(?:_[A-Z0-9]+)+|Q\d_0|Q\d_1|BF16|F16|F32|MXFP4)\b`)
 )
 
 func newApp(m *engine.Manager) *app {
@@ -72,6 +74,7 @@ func newApp(m *engine.Manager) *app {
 		notice:         ui.NewSignal(""),
 		settings:       st.Settings,
 		downloadSource: ui.NewSignal(src),
+		runtime:        ui.NewSignal(engine.NormalizeRuntime(st.Settings.Runtime)),
 		host:           ui.NewSignal(st.Settings.Host),
 		port:           ui.NewSignal(strconv.Itoa(st.Settings.Port)),
 		ctx:            ui.NewSignal(strconv.Itoa(st.Settings.Context)),
@@ -836,8 +839,20 @@ func (a *app) settingsView() {
 		// Card 1: Runtime & Storage
 		ui.Column().Style(surfaceCard).Children(func() {
 			ui.Text("Runtime and storage").Style(sectionTitle)
+			ui.Row().Style(rowStyle).Children(func() {
+				ui.Column().Style(s.Grow(1), s.Gap(1)).Children(func() {
+					ui.Text("llama.cpp build").Style(s.FontSize(12), s.FontWeight(s.Medium))
+					ui.Text("Runtime used to launch models").Style(captionStyle)
+				})
+				ui.SelectNamed(a.runtime, runtimeOptions, func(v string) string {
+					if v == "custom" {
+						return "Custom path"
+					}
+					return "Managed download"
+				}).Label("llama.cpp build").Style(s.Width(128))
+			})
 			ui.Column().Style(s.Gap(4)).Children(func() {
-				ui.Text("llama-server.exe path (empty = auto-detect)").Style(captionStyle)
+				ui.Text("llama-server.exe path (used for Custom path, or overrides Managed download)").Style(captionStyle)
 				ui.Row().Style(rowStyle).Children(func() {
 					ui.TextInput(a.executable).Label("llama-server.exe path").Style(fieldStyle)
 					ui.Button("Browse").OnClick(a.browseRuntime)
@@ -927,6 +942,7 @@ func (a *app) settingsView() {
 func (a *app) saveSettings() {
 	v := a.settings
 	v.Executable = strings.TrimSpace(a.executable.Peek())
+	v.Runtime = strings.TrimSpace(a.runtime.Peek())
 	v.ModelsDir = strings.TrimSpace(a.modelsDir.Peek())
 	v.DownloadSource = strings.TrimSpace(a.downloadSource.Peek())
 	v.Host = strings.TrimSpace(a.host.Peek())

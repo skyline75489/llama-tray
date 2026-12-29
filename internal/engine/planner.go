@@ -729,6 +729,16 @@ func modelAlias(model Model) string {
 
 const draftOverheadBytes = 300 * 1024 * 1024 // working buffer for DFlash/DFlash2 drafter
 
+// mtpDraftNMax is the Prism MTP draft depth used for auto-wired MTP models.
+const mtpDraftNMax = 2
+
+// hasMTPTag reports whether the model file is a Prism MTP speculative-decoding
+// build; the filename carries the -MTP tag (e.g. Ternary-Bonsai-2-4B-PQ2_0-MTP-Q8_0.gguf).
+func hasMTPTag(path string) bool {
+	low := strings.ToLower(filepath.Base(path))
+	return strings.Contains(low, "-mtp") || strings.Contains(low, "_mtp")
+}
+
 func normalizeModelKey(s string) string {
 	s = strings.ToLower(strings.TrimSpace(s))
 	s = strings.TrimSuffix(s, ".gguf")
@@ -997,6 +1007,8 @@ func launchArgsWithGPU(executable, webuiDir string, model Model, settings Settin
 			if useGPU {
 				args = append(args, "--spec-draft-ngl", strconv.Itoa(settings.GPU))
 			}
+		} else if hasMTPTag(model.Path) {
+			args = append(args, "--spec-type", "draft-mtp", "--spec-draft-n-max", strconv.Itoa(mtpDraftNMax), "--spec-draft-n-min", "0", "--spec-draft-p-min", "0")
 		} else {
 			args = append(args, "--spec-default")
 		}

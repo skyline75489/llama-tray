@@ -319,6 +319,63 @@ func TestInstalledModelsPlanner(t *testing.T) {
 	}
 }
 
+func TestAutoWireMTP(t *testing.T) {
+	root := t.TempDir()
+	mtpPath := filepath.Join(root, "Alpha-2B-PQ2_0-MTP-Q8_0.gguf")
+	writeGGUFHeader(t, mtpPath, "alpha", map[string]any{
+		"general.name":                 "Alpha 2B",
+		"alpha.context_length":         uint32(131072),
+		"alpha.block_count":            uint32(24),
+		"alpha.embedding_length":       uint32(2048),
+		"alpha.attention.head_count":   uint32(16),
+		"alpha.attention.head_count_kv": uint32(4),
+		"alpha.attention.key_length":   uint32(128),
+		"alpha.attention.value_length": uint32(128),
+	})
+	plainPath := filepath.Join(root, "Beta-2B-Q8_0.gguf")
+	writeGGUFHeader(t, plainPath, "beta", map[string]any{
+		"general.name":                 "Beta 2B",
+		"beta.context_length":          uint32(131072),
+		"beta.block_count":             uint32(24),
+		"beta.embedding_length":        uint32(2048),
+		"beta.attention.head_count":    uint32(16),
+		"beta.attention.head_count_kv": uint32(4),
+		"beta.attention.key_length":    uint32(128),
+		"beta.attention.value_length":  uint32(128),
+	})
+	gpu := gpuInfo{Available: true, Name: "Test GPU", TotalMiB: 6144, FreeMiB: 5800}
+
+	args := launchArgsWithGPU("llama-server.exe", "", Model{
+		ID: "local:Alpha-2B-PQ2_0-MTP-Q8_0.gguf", Name: "Alpha-2B-PQ2_0-MTP-Q8_0.gguf", Path: mtpPath, Size: 1800 * 1024 * 1024,
+	}, Defaults(), gpu)
+	if option(args, "--spec-type") != "draft-mtp" {
+		t.Fatalf("expected draft-mtp, got %q (args=%v)", option(args, "--spec-type"), args)
+	}
+	if option(args, "--spec-draft-n-max") != "2" {
+		t.Fatalf("expected --spec-draft-n-max 2, got %q", option(args, "--spec-draft-n-max"))
+	}
+	if option(args, "--spec-draft-n-min") != "0" || option(args, "--spec-draft-p-min") != "0" {
+		t.Fatalf("expected draft n-min/p-min 0, got %q/%q", option(args, "--spec-draft-n-min"), option(args, "--spec-draft-p-min"))
+	}
+	if hasFlag(args, "--spec-default") {
+		t.Fatalf("expected --spec-default omitted for MTP model: %v", args)
+	}
+	if hasFlag(args, "--spec-draft-model") {
+		t.Fatalf("MTP models must not wire a separate draft model: %v", args)
+	}
+
+	// Plain model keeps --spec-default and no MTP flags.
+	otherArgs := launchArgsWithGPU("llama-server.exe", "", Model{
+		ID: "local:Beta-2B-Q8_0.gguf", Name: "Beta-2B-Q8_0.gguf", Path: plainPath, Size: 1800 * 1024 * 1024,
+	}, Defaults(), gpu)
+	if !hasFlag(otherArgs, "--spec-default") {
+		t.Fatalf("expected --spec-default for plain model: %v", otherArgs)
+	}
+	if option(otherArgs, "--spec-type") != "" {
+		t.Fatalf("expected no --spec-type for plain model: %v", otherArgs)
+	}
+}
+
 func TestAutoWireDFlashDraft(t *testing.T) {
 	root := t.TempDir()
 	modelsDir := filepath.Join(root, "models")
